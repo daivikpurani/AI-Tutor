@@ -1,208 +1,76 @@
 """
-Gemini LLM client for grading and content generation.
+Gemini LLM client.
+
+The installed SDK (google-generativeai 0.3.x) has no native JSON mode, so
+`generate_json` asks for JSON in the prompt, extracts the outermost object
+from the reply, and retries once with a repair instruction if parsing fails.
 """
 
-from typing import Dict, List, Optional
+import json
+import re
+from typing import Dict
+
 import google.generativeai as genai
 from loguru import logger
 
 from app.config import settings
 
+# Structured assessments are long; never let a low global default truncate the JSON.
+MIN_JSON_OUTPUT_TOKENS = 8192
+
+
+class LLMResponseError(RuntimeError):
+    """The model replied, but not with usable output."""
+
+
+def _extract_json(text: str) -> Dict:
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE)
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start == -1 or end <= start:
+        raise ValueError("no JSON object in response")
+    data = json.loads(cleaned[start:end + 1])
+    if not isinstance(data, dict):
+        raise ValueError("response JSON is not an object")
+    return data
+
 
 class GeminiClient:
-    """
-    Client for interacting with Gemini API for grading.
-    """
-    
     def __init__(self):
-        """Initialize Gemini client."""
         genai.configure(api_key=settings.gemini_api_key)
+        self.model_name = settings.gemini_model
         self.model = genai.GenerativeModel(settings.gemini_model)
         logger.info(f"Gemini client initialized with model: {settings.gemini_model}")
-    
-    def grade_submission(
-        self,
-        submission_text: str,
-        context_chunks: List[str],
-        grading_instructions: str,
-        rubric_criteria: Optional[Dict] = None,
-        max_score: float = 100.0
-    ) -> Dict:
-        """
-        Grade a student submission using Gemini.
-        
-        Args:
-            submission_text: Student's submission content
-            context_chunks: Relevant chunks from course materials (RAG)
-            grading_instructions: Natural language grading instructions
-            rubric_criteria: Optional structured rubric
-            max_score: Maximum possible score
-            
-        Returns:
-            Dictionary with grade and feedback
-        """
+
+    def generate(self, prompt: str, *, temperature: float, max_output_tokens: int) -> str:
+        response = self.model.generate_content(
+            prompt,
+            generation_config=genai.types.GenerationConfig(
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+            ),
+        )
         try:
-            # Build the grading prompt
-            prompt = self._build_grading_prompt(
-                submission_text=submission_text,
-                context_chunks=context_chunks,
-                grading_instructions=grading_instructions,
-                rubric_criteria=rubric_criteria,
-                max_score=max_score
-            )
-            
-            logger.info("Sending grading request to Gemini...")
-            
-            # Generate response
-            response = self.model.generate_content(
-                prompt,
-                generation_config=genai.types.GenerationConfig(
-                    temperature=settings.llm_temperature,
-                    max_output_tokens=settings.llm_max_tokens,
-                )
-            )
-            
-            # Parse response
-            result = self._parse_grading_response(response.text, max_score)
-            
-            logger.info(f"Grading complete: {result['score']}/{max_score}")
-            return result
-        
-        except Exception as e:
-            logger.error(f"Error grading with Gemini: {e}")
-            raise
-    
-    def _build_grading_prompt(
-        self,
-        submission_text: str,
-        context_chunks: List[str],
-        grading_instructions: str,
-        rubric_criteria: Optional[Dict],
-        max_score: float
-    ) -> str:
-        """Build the grading prompt for Gemini."""
-        
-        # Start with role and context
-        prompt_parts = [
-            "You are an experienced professor grading student homework.",
-            "",
-            "# COURSE MATERIALS (Context for Grading)",
-            "Use the following course materials as reference for grading:",
-            ""
-        ]
-        
-        # Add context chunks
-        for i, chunk in enumerate(context_chunks[:10], 1):  # Limit to top 10 chunks
-            prompt_parts.append(f"## Reference Material {i}")
-            prompt_parts.append(chunk)
-            prompt_parts.append("")
-        
-        # Add rubric if available
-        if rubric_criteria and isinstance(rubric_criteria, dict):
-            prompt_parts.append("# GRADING RUBRIC")
-            prompt_parts.append(f"Maximum Score: {max_score}")
-            prompt_parts.append("")
-            
-            categories = rubric_criteria.get("categories", [])
-            for category in categories:
-                name = category.get("name", "")
-                weight = category.get("weight", 0)
-                description = category.get("description", "")
-                criteria = category.get("criteria", [])
-                
-                prompt_parts.append(f"## {name} ({weight}%)")
-                prompt_parts.append(description)
-                if criteria:
-                    for criterion in criteria:
-                        prompt_parts.append(f"  - {criterion}")
-                prompt_parts.append("")
-        
-        # Add grading instructions
-        prompt_parts.append("# GRADING INSTRUCTIONS")
-        prompt_parts.append(grading_instructions)
-        prompt_parts.append("")
-        
-        # Add the student submission
-        prompt_parts.append("# STUDENT SUBMISSION")
-        prompt_parts.append(submission_text)
-        prompt_parts.append("")
-        
-        # Add output format instructions
-        prompt_parts.append("# YOUR TASK")
-        prompt_parts.append(f"Grade this submission out of {max_score} points.")
-        prompt_parts.append("")
-        prompt_parts.append("Provide your response in the following format:")
-        prompt_parts.append("")
-        prompt_parts.append("SCORE: [numerical score]")
-        prompt_parts.append("")
-        prompt_parts.append("SUMMARY:")
-        prompt_parts.append("[2-3 sentence overall assessment]")
-        prompt_parts.append("")
-        prompt_parts.append("STRENGTHS:")
-        prompt_parts.append("[What the student did well]")
-        prompt_parts.append("")
-        prompt_parts.append("WEAKNESSES:")
-        prompt_parts.append("[What needs improvement]")
-        prompt_parts.append("")
-        prompt_parts.append("SUGGESTIONS:")
-        prompt_parts.append("[Specific suggestions for improvement]")
-        prompt_parts.append("")
-        
-        if rubric_criteria:
-            prompt_parts.append("CATEGORY BREAKDOWN:")
-            for category in rubric_criteria.get("categories", []):
-                name = category.get("name", "")
-                prompt_parts.append(f"- {name}: [score/percentage]")
-            prompt_parts.append("")
-        
-        return "\n".join(prompt_parts)
-    
-    def _parse_grading_response(self, response_text: str, max_score: float) -> Dict:
-        """
-        Parse Gemini's grading response.
-        
-        Args:
-            response_text: Raw response from Gemini
-            max_score: Maximum possible score
-            
-        Returns:
-            Structured grading result
-        """
-        import re
-        
-        # Extract score
-        score_match = re.search(r'SCORE:\s*(\d+\.?\d*)', response_text, re.IGNORECASE)
-        score = float(score_match.group(1)) if score_match else 0.0
-        
-        # Ensure score doesn't exceed max
-        score = min(score, max_score)
-        
-        # Extract sections
-        summary_match = re.search(r'SUMMARY:\s*(.*?)(?=STRENGTHS:|$)', response_text, re.IGNORECASE | re.DOTALL)
-        strengths_match = re.search(r'STRENGTHS:\s*(.*?)(?=WEAKNESSES:|$)', response_text, re.IGNORECASE | re.DOTALL)
-        weaknesses_match = re.search(r'WEAKNESSES:\s*(.*?)(?=SUGGESTIONS:|$)', response_text, re.IGNORECASE | re.DOTALL)
-        suggestions_match = re.search(r'SUGGESTIONS:\s*(.*?)(?=CATEGORY BREAKDOWN:|$)', response_text, re.IGNORECASE | re.DOTALL)
-        
-        summary = summary_match.group(1).strip() if summary_match else ""
-        strengths = strengths_match.group(1).strip() if strengths_match else ""
-        weaknesses = weaknesses_match.group(1).strip() if weaknesses_match else ""
-        suggestions = suggestions_match.group(1).strip() if suggestions_match else ""
-        
-        # Calculate percentage
-        percentage = (score / max_score) * 100 if max_score > 0 else 0
-        
-        return {
-            "score": score,
-            "max_score": max_score,
-            "percentage": percentage,
-            "summary": summary,
-            "strengths": strengths,
-            "weaknesses": weaknesses,
-            "suggestions": suggestions,
-            "raw_response": response_text,
-            "ai_confidence": 0.85  # Default confidence (can be improved)
-        }
+            return response.text
+        except ValueError as e:  # raised when the reply was blocked or empty
+            raise LLMResponseError(f"The AI model returned no text ({e})") from e
+
+    def generate_json(self, prompt: str, *, temperature: float = 0.2) -> Dict:
+        max_tokens = max(settings.llm_max_tokens, MIN_JSON_OUTPUT_TOKENS)
+        reply = self.generate(prompt, temperature=temperature, max_output_tokens=max_tokens)
+        try:
+            return _extract_json(reply)
+        except ValueError as first_error:
+            logger.warning(f"Gemini returned invalid JSON ({first_error}); retrying once")
+
+        repair_prompt = (
+            f"{prompt}\n\nYour previous reply could not be parsed as JSON. "
+            "Reply again with ONLY the JSON object, no prose and no markdown fences."
+        )
+        reply = self.generate(repair_prompt, temperature=0.0, max_output_tokens=max_tokens)
+        try:
+            return _extract_json(reply)
+        except ValueError as e:
+            raise LLMResponseError("The AI model did not return valid structured feedback") from e
 
 
-# Singleton instance
 gemini_client = GeminiClient()

@@ -360,6 +360,16 @@ body {
   display: flex;
   flex: 1;
   overflow: hidden;
+  min-height: 0;
+}
+
+/* Grading + Docs: single child must expand to full width (not content-sized) */
+.main-content > .grading-page,
+.main-content > .docs-container {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  align-self: stretch;
 }
 
 /* Sidebar */
@@ -611,9 +621,9 @@ body {
 }
 
 /* Streaming Message */
+/* Streaming answers look like finished ones, so nothing jumps when they complete */
 .streaming-message .message-content {
-  background-color: var(--bg-code);
-  border-left: 3px solid var(--primary-accent);
+  background-color: var(--bg-surface);
 }
 
 .streaming-cursor {
@@ -746,6 +756,50 @@ body {
 .input-form {
   padding: var(--space-xl);
   background: var(--bg-main);
+}
+
+/* "Answering from <material>" chip above the composer */
+.chat-scope {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm, 8px);
+  margin-bottom: var(--space-sm, 8px);
+  font-size: 13px;
+  min-width: 0;
+}
+
+.chat-scope-label {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.chat-scope-doc {
+  color: var(--text-primary);
+  background: linear-gradient(135deg, rgba(32, 217, 210, 0.15), rgba(59, 130, 246, 0.15));
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 4px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.chat-scope-clear {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  transition: var(--transition-fast);
+}
+
+.chat-scope-clear:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface);
 }
 
 .input-container {
@@ -1231,3 +1285,139 @@ body {
   font-size: 16px;
   line-height: 1.5;
 }
+
+
+/* ── Tutor answers: readable, LLM-style formatting ─────────────────────── */
+.bot-message .message-content {
+  max-width: min(760px, 88%);
+}
+
+.markdown-body {
+  font-size: 15px;
+  line-height: 1.7;
+  margin-bottom: 0;
+}
+
+.markdown-body > :first-child { margin-top: 0; }
+.markdown-body > :last-child { margin-bottom: 0; }
+
+.markdown-body p { margin: 0 0 var(--space-md); }
+
+.markdown-body h3 {
+  font-size: 15px;
+  font-weight: 650;
+  margin: var(--space-xl) 0 var(--space-sm);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  letter-spacing: 0;
+}
+
+.markdown-body h2 { margin-top: var(--space-xl); }
+
+.markdown-body ul,
+.markdown-body ol {
+  margin: 0 0 var(--space-md);
+  padding-left: 22px;
+}
+
+.markdown-body li { margin: 6px 0; }
+.markdown-body li > ul,
+.markdown-body li > ol { margin: 4px 0 0; }
+.markdown-body li::marker { color: var(--primary-accent); }
+
+.markdown-body strong { color: #fff; }
+
+/* The closing follow-up question is italic — keep it readable, not dim */
+.markdown-body p:last-child > em:only-child {
+  display: block;
+  color: var(--text-primary);
+  padding: var(--space-md) var(--space-lg);
+  margin-top: var(--space-sm);
+  background: linear-gradient(135deg, rgba(32, 217, 210, 0.08), rgba(59, 130, 246, 0.08));
+  border-left: 3px solid var(--primary-accent);
+  border-radius: var(--space-xs) var(--radius-sm) var(--radius-sm) var(--space-xs);
+}
+
+.markdown-body .inline-code {
+  font-size: 0.86em;
+  padding: 1px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.markdown-body .table-wrapper { margin: var(--space-sm) 0 var(--space-lg); }
+.markdown-body .markdown-table { font-size: 14px; }
+.markdown-body .markdown-table th { background-color: var(--bg-main); }
+.markdown-body .markdown-table tr:nth-child(even) { background-color: rgba(255, 255, 255, 0.02); }
+
+.markdown-body .streaming-cursor {
+  display: inline-block;
+  margin-left: 2px;
+}
+
+.answer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-top: var(--space-lg);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.answer-sources {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.answer-sources-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-tertiary);
+  margin-right: 2px;
+}
+
+.answer-source {
+  font-size: 12.5px;
+  color: var(--text-primary);
+  background: var(--bg-main);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 3px 10px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.answer-copy {
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  border-radius: 8px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.answer-copy:hover {
+  color: var(--text-primary);
+  border-color: var(--primary-accent);
+}
+
+.answer-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.answer-empty span { color: var(--text-secondary); font-size: 14px; }

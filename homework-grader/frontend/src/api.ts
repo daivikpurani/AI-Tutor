@@ -190,11 +190,16 @@ export interface SubmissionDetail {
   student_id: number;
   student_name: string | null;
   file_name: string | null;
-  file_path: string | null;
+  file_size: number | null;
+  /** True when a PDF exists on disk — use GET /submissions/{id}/file */
+  has_submission_file: boolean;
+  submission_text: string | null;
   submission_date: string;
+  attempt_number?: number;
   status: string;
   pre_submission_feedback: string | null;
   grade: { score: number; max_score: number; professor_feedback: string | null; is_released: boolean } | null;
+  created_at?: string | null;
 }
 
 export async function fetchSubmissionsForAssignment(assignmentId: number): Promise<{

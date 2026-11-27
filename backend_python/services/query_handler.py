@@ -323,18 +323,20 @@ class QueryHandler:
             logger.warning(f"Multi-query generation failed: {e}. Using original query only.")
             return [query]
     
-    async def _get_relevant_context(self, query: str, n_results: int = None) -> List[Dict]:
+    async def _get_relevant_context(self, query: str, n_results: int = None, document: str = None) -> List[Dict]:
         """
         Retrieve relevant context chunks with multi-query and reranking.
         
         Args:
             query: User query to find context for
             n_results: Number of relevant chunks to retrieve (uses config default if None)
+            document: Optional filename to restrict retrieval to a single document
             
         Returns:
             List of relevant context chunks (reranked if enabled)
         """
         try:
+            where = {"filename": document} if document else None
             # Generate query variants if enabled
             queries = await self._generate_multi_queries(query)
             
@@ -352,7 +354,8 @@ class QueryHandler:
                         chunks = await self.vector_db.search_similar_with_rerank(
                             query=q,
                             n_results=settings.retrieval_top_k,
-                            rerank_top_k=rerank_top_k_extended
+                            rerank_top_k=rerank_top_k_extended,
+                            filter_metadata=where
                         )
                         for chunk in chunks:
                             chunk_id = chunk.get('id')
@@ -374,14 +377,16 @@ class QueryHandler:
                     raw_chunks = await self.vector_db.search_similar_with_rerank(
                         query=query,
                         n_results=settings.retrieval_top_k,
-                        rerank_top_k=rerank_top_k_extended
+                        rerank_top_k=rerank_top_k_extended,
+                        filter_metadata=where
                     )
                     context_chunks = self._select_best_document_chunks(raw_chunks, settings.rerank_top_k)
             else:
                 # Fallback to old method without reranking
                 context_chunks = await self.vector_db.search_similar(
                     query, 
-                    n_results or settings.max_context_chunks
+                    n_results or settings.max_context_chunks,
+                    filter_metadata=where
                 )
             
             logger.info(f"Retrieved {len(context_chunks)} context chunks (multi-query: {len(queries) > 1}, reranking: {settings.enable_reranking})")
@@ -825,7 +830,8 @@ class QueryHandler:
         user_id: str = None, 
         websocket = None,
         manager = None,
-        mode: str = "exploration"
+        mode: str = "exploration",
+        document: str = None
     ) -> None:
         """
         Process a user query and stream the response via WebSocket.
@@ -836,6 +842,7 @@ class QueryHandler:
             websocket: WebSocket connection for streaming
             manager: Connection manager for sending messages
             mode: Learning mode ('exploration' or 'assessment')
+            document: Optional filename that scopes retrieval to one course material
         """
         try:
             # Ensure LLM service is initialized
@@ -846,7 +853,8 @@ class QueryHandler:
 
             # Demo: hardcoded two-turn RAG Q&A (send full answer at once)
             user_history = self.get_conversation_history(user_id)
-            demo_response = self._get_demo_response(query, user_history, user_id)
+            # Scripted answers don't apply to questions about a specific material
+            demo_response = None if document else self._get_demo_response(query, user_history, user_id)
             if demo_response is not None:
                 await asyncio.sleep(1.5)  # Brief delay so demo feels natural
                 self._add_to_history(demo_response, 'assistant', user_id)
@@ -897,7 +905,7 @@ class QueryHandler:
             await manager.send_personal_message(json.dumps(context_msg), websocket)
             
             # Get relevant context from vector database
-            context_chunks = await self._get_relevant_context(query)
+            context_chunks = await self._get_relevant_context(query, document=document)
             
             # Assess retrieval quality for uncertainty handling
             retrieval_quality = self._assess_retrieval_quality(context_chunks)
@@ -1041,7 +1049,7 @@ class QueryHandler:
                 temperature=0.7
             ):
                 # Only stream the actual LLM response chunks, not the prompt
-                if chunk and chunk.strip():  # Ensure chunk is not empty
+                if chunk:  # Whitespace-only chunks carry Markdown line breaks
                     full_response += chunk
                     
                     # Send chunk to client

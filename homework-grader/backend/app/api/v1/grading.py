@@ -1,179 +1,102 @@
 """
-Grading API endpoints.
+Grading API: AI practice feedback, AI assessment re-runs, and grade release.
 """
 
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
-from sqlalchemy.orm import Session
-from typing import Optional
-from pydantic import BaseModel
+from datetime import datetime
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from loguru import logger
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from app.api.v1.serializers import grade_out
+from app.core.access import owned_submission, visible_assignment
+from app.core.security import require_professor, require_student
 from app.db.session import get_db
-from app.models import Grade, Submission, Assignment
-from app.models.submission import SubmissionStatus
-from app.services.grading import grading_service
-
+from app.models import Grade, User
+from app.models.submission import AIStatus, SubmissionStatus
+from app.services.grading import assessment, friendly_error, grading_service
+from app.utils.grades import percentage
 
 router = APIRouter()
 
 
-# Request schema
-class GradeSubmissionRequest(BaseModel):
-    """Request to grade a submission."""
-    submission_id: int
-    use_rag: bool = True
-    custom_instructions: Optional[str] = None
-
-
 class ReleaseGradeRequest(BaseModel):
-    """Request for professor to release grade to student."""
     submission_id: int
-    score: float
-    professor_feedback: str
-
-
-@router.post("/grade")
-async def grade_submission(
-    request: GradeSubmissionRequest,
-    db: Session = Depends(get_db)
-):
-    """
-    Grade a student submission using AI.
-    
-    This endpoint:
-    1. Retrieves relevant context from course materials (RAG)
-    2. Gets assignment rubric and grading instructions
-    3. Sends to Gemini for grading
-    4. Saves grade and feedback to database
-    """
-    try:
-        logger.info(f"Grading request for submission {request.submission_id}")
-        
-        # Grade the submission
-        result = grading_service.grade_submission(
-            submission_id=request.submission_id,
-            db=db,
-            use_rag=request.use_rag,
-            custom_instructions=request.custom_instructions
-        )
-        
-        return {
-            "success": True,
-            "message": "Submission graded successfully",
-            "result": result
-        }
-    
-    except ValueError as e:
-        logger.error(f"Validation error: {e}")
-        raise HTTPException(status_code=404, detail=str(e))
-    
-    except Exception as e:
-        logger.error(f"Error grading submission: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error grading submission: {str(e)}")
+    score: float = Field(ge=0)
+    professor_feedback: str = ""
+    share_ai_feedback: bool = True
 
 
 @router.post("/test")
-async def test_solution(
+def practice_test(
     file: UploadFile = File(...),
     assignment_id: int = Form(...),
-    student_id: int = Form(...),
-    db: Session = Depends(get_db)
+    user: User = Depends(require_student),
+    db: Session = Depends(get_db),
 ):
     """
-    Test-grade solution without submitting. Overwrites test_feedback for (assignment_id, student_id).
-    Returns AI feedback. Does NOT create a submission.
+    Assess a draft without submitting it. Replaces the student's previous
+    practice feedback for this assignment.
     """
+    assignment = visible_assignment(db, user, assignment_id)
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported")
     try:
-        if not file.filename or not file.filename.lower().endswith(".pdf"):
-            raise HTTPException(status_code=400, detail="Only PDF files are supported")
-        file_content = await file.read()
-        result = grading_service.grade_test_only(
-            assignment_id=assignment_id,
-            student_id=student_id,
-            file_content=file_content,
-            filename=file.filename,
-            db=db,
+        result = grading_service.practice_feedback(
+            db, assignment, user.student_id, file.file.read(), file.filename
         )
-        return {"success": True, "feedback": result}
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
-        logger.error(f"Test grading failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception(f"Practice feedback failed (assignment {assignment_id}, student {user.student_id})")
+        raise HTTPException(status_code=502, detail=friendly_error(e))
+    return {"success": True, "feedback": assessment.for_student(result)}
+
+
+@router.post("/assess/{submission_id}")
+def rerun_assessment(
+    submission_id: int,
+    background_tasks: BackgroundTasks,
+    user: User = Depends(require_professor),
+    db: Session = Depends(get_db),
+):
+    """Re-run the AI assessment of a final submission in the background."""
+    submission = owned_submission(db, user, submission_id)
+    if submission.ai_status in (AIStatus.QUEUED.value, AIStatus.RUNNING.value):
+        return {"success": True, "ai_status": submission.ai_status}
+    grading_service.queue_assessment(db, submission)
+    background_tasks.add_task(grading_service.assess_submission, submission.id)
+    return {"success": True, "ai_status": submission.ai_status}
 
 
 @router.post("/release")
-async def release_grade(request: ReleaseGradeRequest, db: Session = Depends(get_db)):
-    """
-    Professor releases grade and feedback to student.
-    """
-    submission = db.query(Submission).filter(Submission.id == request.submission_id).first()
-    if not submission:
-        raise HTTPException(status_code=404, detail="Submission not found")
-    
-    assignment = db.query(Assignment).filter(Assignment.id == submission.assignment_id).first()
-    if not assignment:
-        raise HTTPException(status_code=404, detail="Assignment not found")
-    
-    max_score = assignment.max_score
-    percentage = (request.score / max_score * 100) if max_score > 0 else 0
-    
-    grade = db.query(Grade).filter(Grade.submission_id == submission.id).first()
-    if grade:
-        grade.score = request.score
-        grade.max_score = max_score
-        grade.percentage = percentage
-        grade.professor_feedback = request.professor_feedback
-        grade.is_released = True
-    else:
-        grade = Grade(
-            submission_id=submission.id,
-            score=request.score,
-            max_score=max_score,
-            percentage=percentage,
-            professor_feedback=request.professor_feedback,
-            is_released=True,
-        )
+def release_grade(
+    body: ReleaseGradeRequest,
+    user: User = Depends(require_professor),
+    db: Session = Depends(get_db),
+):
+    """Release (or update) the final grade and feedback for a submission."""
+    submission = owned_submission(db, user, body.submission_id)
+    max_score = submission.assignment.max_score
+    if body.score > max_score:
+        raise HTTPException(status_code=400, detail=f"Score cannot exceed {max_score:g}")
+
+    grade = submission.grade or Grade(submission_id=submission.id)
+    grade.score = body.score
+    grade.max_score = max_score
+    grade.percentage = percentage(body.score, max_score)
+    grade.professor_feedback = body.professor_feedback.strip() or None
+    grade.share_ai_feedback = body.share_ai_feedback
+    grade.is_released = True
+    grade.released_at = datetime.utcnow()
+
+    ai_result = assessment.load(submission.ai_assessment)
+    if ai_result:
+        grade.summary = ai_result["summary"]
+        grade.ai_confidence = {"high": 0.9, "medium": 0.7, "low": 0.4}[ai_result["confidence"]]
+
+    if not submission.grade:
         db.add(grade)
-    
     submission.status = SubmissionStatus.RETURNED
     db.commit()
     db.refresh(grade)
-    return {
-        "success": True,
-        "message": "Grade released to student",
-        "grade": {
-            "id": grade.id,
-            "submission_id": submission.id,
-            "score": grade.score,
-            "max_score": grade.max_score,
-            "percentage": grade.percentage,
-            "professor_feedback": grade.professor_feedback,
-            "is_released": grade.is_released,
-        },
-    }
-
-
-@router.get("/grade/{submission_id}")
-async def get_grade(submission_id: int, db: Session = Depends(get_db)):
-    """Get grade for a submission."""
-    grade = db.query(Grade).filter(Grade.submission_id == submission_id).first()
-    if not grade:
-        raise HTTPException(status_code=404, detail="Grade not found")
-    
-    return {
-        "id": grade.id,
-        "submission_id": grade.submission_id,
-        "score": grade.score,
-        "max_score": grade.max_score,
-        "percentage": grade.percentage,
-        "letter_grade": grade.letter_grade,
-        "professor_feedback": grade.professor_feedback,
-        "is_released": grade.is_released,
-        "summary": grade.summary,
-        "strengths": grade.strengths,
-        "weaknesses": grade.weaknesses,
-        "suggestions": grade.suggestions,
-        "ai_confidence": grade.ai_confidence,
-        "created_at": grade.created_at
-    }
+    return {"success": True, "grade": grade_out(grade)}

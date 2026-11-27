@@ -10,9 +10,10 @@ from contextlib import asynccontextmanager
 from app.config import settings
 from app.core.logging import setup_logging, logger
 from app.db.session import engine, Base
+from app.db.schema_upgrades import apply_schema_upgrades
 
 # Import API routers
-from app.api.v1 import materials, submissions, grading, lists, assignments
+from app.api.v1 import auth, professor, student, materials, submissions, grading, lists, assignments
 
 
 @asynccontextmanager
@@ -31,6 +32,7 @@ async def lifespan(app: FastAPI):
     logger.info("Creating database tables...")
     try:
         Base.metadata.create_all(bind=engine)
+        apply_schema_upgrades(engine)
         logger.info("Database tables created successfully")
     except Exception as _db_err:
         logger.warning(
@@ -113,6 +115,10 @@ async def api_root():
 # =============================================================================
 # INCLUDE API ROUTERS
 # =============================================================================
+
+app.include_router(auth.router, prefix=f"{settings.api_prefix}/auth", tags=["auth"])
+app.include_router(professor.router, prefix=f"{settings.api_prefix}/professor", tags=["professor"])
+app.include_router(student.router, prefix=f"{settings.api_prefix}/student", tags=["student"])
 
 app.include_router(
     materials.router,

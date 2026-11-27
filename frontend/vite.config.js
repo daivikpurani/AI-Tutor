@@ -15,8 +15,9 @@ export default defineConfig({
         changeOrigin: true,
       },
       '/grading': {
-        target: 'http://localhost:8000',
+        target: 'http://localhost:8001',
         changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/grading/, ''),
       },
     },
   },

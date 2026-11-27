@@ -2,10 +2,11 @@
 Grade model representing grading results for submissions.
 """
 
-from sqlalchemy import Column, Integer, Float, Text, ForeignKey, JSON, Boolean
+from sqlalchemy import Column, Integer, Float, Text, ForeignKey, JSON, Boolean, DateTime
 from sqlalchemy.orm import relationship
 
 from app.models.base import Base
+from app.utils.grades import letter_grade
 
 
 class Grade(Base):
@@ -30,6 +31,9 @@ class Grade(Base):
     # Professor feedback (when released to student)
     professor_feedback = Column(Text, nullable=True)
     is_released = Column(Boolean, default=False, nullable=False)
+    released_at = Column(DateTime, nullable=True)
+    # Whether the student also sees the AI's per-question breakdown
+    share_ai_feedback = Column(Boolean, default=True, nullable=False)
     
     # Comments (AI-generated, for professor reference)
     summary = Column(Text, nullable=True)  # Overall grading summary
@@ -47,27 +51,4 @@ class Grade(Base):
     @property
     def letter_grade(self):
         """Convert percentage to letter grade."""
-        if self.percentage >= 93:
-            return "A"
-        elif self.percentage >= 90:
-            return "A-"
-        elif self.percentage >= 87:
-            return "B+"
-        elif self.percentage >= 83:
-            return "B"
-        elif self.percentage >= 80:
-            return "B-"
-        elif self.percentage >= 77:
-            return "C+"
-        elif self.percentage >= 73:
-            return "C"
-        elif self.percentage >= 70:
-            return "C-"
-        elif self.percentage >= 67:
-            return "D+"
-        elif self.percentage >= 63:
-            return "D"
-        elif self.percentage >= 60:
-            return "D-"
-        else:
-            return "F"
+        return letter_grade(self.percentage)

@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     
     # OpenAI Configuration
     openai_api_key: Optional[str] = None
+    # Any OpenAI-compatible endpoint (e.g. Gemini's) — None means api.openai.com
+    openai_base_url: Optional[str] = None
+    # For reasoning models (e.g. Gemini 3.x): "low" keeps hidden thinking short
+    openai_reasoning_effort: Optional[str] = None
     # Default hosted model for balance
     openai_model: str = "gpt-4o-mini"
     # Premium model for rare escalations

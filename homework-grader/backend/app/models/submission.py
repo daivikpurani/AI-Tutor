@@ -9,6 +9,14 @@ import enum
 from app.models.base import Base
 
 
+class AIStatus(str, enum.Enum):
+    """Lifecycle of the background AI assessment of a final submission."""
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETE = "complete"
+    FAILED = "failed"
+
+
 class SubmissionStatus(str, enum.Enum):
     """Submission status enumeration."""
     SUBMITTED = "submitted"
@@ -43,6 +51,12 @@ class Submission(Base):
     
     # Last AI test feedback before submit (shown to professor when grading)
     pre_submission_feedback = Column(Text, nullable=True)
+
+    # AI assessment of the final submission (JSON, see services/grading/assessment.py)
+    ai_status = Column(String(20), nullable=True)  # AIStatus value
+    ai_assessment = Column(Text, nullable=True)
+    ai_error = Column(Text, nullable=True)
+    ai_assessed_at = Column(DateTime, nullable=True)
     
     # Relationships
     assignment = relationship("Assignment", back_populates="submissions")

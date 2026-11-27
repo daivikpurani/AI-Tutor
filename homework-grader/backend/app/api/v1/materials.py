@@ -2,13 +2,19 @@
 Materials API endpoints for uploading course materials.
 """
 
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
+import os
+
+from fastapi import APIRouter, BackgroundTasks, UploadFile, File, Form, HTTPException, Depends
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from typing import Optional
 from loguru import logger
 
+from app.core.access import owned_section
+from app.core.security import require_professor
 from app.db.session import get_db
-from app.models import Material, Section
+from app.models import Material, Section, User
+from app.services.chat_sync import chat_document_name, push_material
 from app.services.document_processor import document_processor
 from app.services.vector_store import vector_store_service
 from app.utils.file_handler import file_handler
@@ -18,13 +24,61 @@ from app.models.material import MaterialType
 router = APIRouter()
 
 
+@router.get("/catalog")
+async def list_all_materials_catalog(db: Session = Depends(get_db)):
+    """All section materials for browsing (e.g. Docs page in AI-Tutor)."""
+    materials = (
+        db.query(Material)
+        .join(Section, Material.section_id == Section.id)
+        .order_by(Section.id, Material.id)
+        .all()
+    )
+    return {
+        "materials": [
+            {
+                "id": m.id,
+                "title": m.title,
+                "description": m.description,
+                "file_name": m.file_name,
+                "section_id": m.section_id,
+                "section_code": m.section.section_code if m.section else None,
+                "material_type": m.material_type.value,
+                "file_size": m.file_size,
+                "chunk_count": m.chunk_count,
+                "is_indexed": bool(m.is_indexed),
+                "chat_document": chat_document_name(m),
+                "created_at": m.created_at.isoformat() if m.created_at else None,
+            }
+            for m in materials
+        ]
+    }
+
+
+@router.get("/{material_id}/file")
+async def download_material_file(material_id: int, db: Session = Depends(get_db)):
+    """Serve the original uploaded file for a material."""
+    m = db.query(Material).filter(Material.id == material_id).first()
+    if not m:
+        raise HTTPException(status_code=404, detail="Material not found")
+    if not m.file_path or not os.path.isfile(m.file_path):
+        raise HTTPException(status_code=404, detail="File not found on server")
+    return FileResponse(
+        m.file_path,
+        media_type=m.mime_type or "application/pdf",
+        filename=m.file_name,
+        content_disposition_type="inline",
+    )
+
+
 @router.post("/upload")
-async def upload_material(
+def upload_material(
     file: UploadFile = File(...),
     section_id: int = Form(...),
     title: str = Form(...),
     description: Optional[str] = Form(None),
     material_type: str = Form("pdf"),
+    background_tasks: BackgroundTasks = None,
+    user: User = Depends(require_professor),
     db: Session = Depends(get_db)
 ):
     """
@@ -39,17 +93,14 @@ async def upload_material(
     try:
         logger.info(f"Uploading material: {file.filename} for section {section_id}")
         
-        # Validate section exists
-        section = db.query(Section).filter(Section.id == section_id).first()
-        if not section:
-            raise HTTPException(status_code=404, detail=f"Section {section_id} not found")
+        section = owned_section(db, user, section_id)
         
         # Validate file type
-        if not file.filename.endswith('.pdf'):
+        if not file.filename.lower().endswith('.pdf'):
             raise HTTPException(status_code=400, detail="Only PDF files are supported")
         
         # Read file content
-        file_content = await file.read()
+        file_content = file.file.read()
         
         # Save file to disk
         file_path, saved_filename, file_size = file_handler.save_material(
@@ -109,6 +160,8 @@ async def upload_material(
         db.refresh(material)
         
         logger.info(f"Material uploaded successfully: {material.id}")
+        # Make it askable in the chatbot too (runs after the response is sent)
+        background_tasks.add_task(push_material, material.id, material.file_path, chat_document_name(material))
         
         return {
             "success": True,
@@ -133,15 +186,19 @@ async def upload_material(
 
 
 @router.get("/section/{section_id}")
-async def list_materials(section_id: int, db: Session = Depends(get_db)):
-    """
-    List all materials for a section.
-    """
-    section = db.query(Section).filter(Section.id == section_id).first()
-    if not section:
-        raise HTTPException(status_code=404, detail=f"Section {section_id} not found")
-    
-    materials = db.query(Material).filter(Material.section_id == section_id).all()
+def list_materials(
+    section_id: int,
+    user: User = Depends(require_professor),
+    db: Session = Depends(get_db),
+):
+    """List all materials for one of the professor's sections, newest first."""
+    section = owned_section(db, user, section_id)
+    materials = (
+        db.query(Material)
+        .filter(Material.section_id == section_id)
+        .order_by(Material.created_at.desc())
+        .all()
+    )
     
     return {
         "section_id": section_id,
@@ -151,6 +208,7 @@ async def list_materials(section_id: int, db: Session = Depends(get_db)):
             {
                 "id": m.id,
                 "title": m.title,
+                "description": m.description,
                 "file_name": m.file_name,
                 "material_type": m.material_type.value,
                 "file_size": m.file_size,
@@ -164,13 +222,13 @@ async def list_materials(section_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/vector-store/stats/{section_id}")
-async def get_vector_store_stats(section_id: int, db: Session = Depends(get_db)):
-    """
-    Get vector store statistics for a section.
-    """
-    section = db.query(Section).filter(Section.id == section_id).first()
-    if not section:
-        raise HTTPException(status_code=404, detail=f"Section {section_id} not found")
+def get_vector_store_stats(
+    section_id: int,
+    user: User = Depends(require_professor),
+    db: Session = Depends(get_db),
+):
+    """Get vector store statistics for one of the professor's sections."""
+    section = owned_section(db, user, section_id)
     
     if not section.vector_store_collection_id:
         return {

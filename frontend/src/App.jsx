@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import './App.css';
 import Docs from './Docs';
-import ChatBubble from './components/ChatBubble';
+import ChatBubble, { BotAnswer } from './components/ChatBubble';
 import TypingIndicator from './components/TypingIndicator';
 import Grading from './grading/Grading';
+import { isGradingRoute } from './grading/shared/hooks';
+import { fetchMaterialsCatalog } from './grading/api';
 
 function App() {
   const [messages, setMessages] = useState([
@@ -20,7 +22,8 @@ function App() {
   const [currentStreamingMessage, setCurrentStreamingMessage] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [demoMode, setDemoMode] = useState(false); // Disable demo mode by default
-  const [currentPage, setCurrentPage] = useState('chat'); // Track current page
+  // Grading keeps its location in the URL hash so a refresh stays on the same screen
+  const [currentPage, setCurrentPage] = useState(() => (isGradingRoute() ? 'grading' : 'chat'));
   const [showSuggestions, setShowSuggestions] = useState(true);
   const [mode, setMode] = useState(() => {
     const saved = localStorage.getItem('aiTutorMode');
@@ -31,6 +34,11 @@ function App() {
   const reconnectTimeoutRef = useRef(null);
   const streamBufferRef = useRef('');
   const scrollbarTimeoutRef = useRef(null);
+  const chatPrefillRef = useRef(null);
+  // Course material the chat is scoped to (set by Docs → "Ask in Chat")
+  const [chatDocument, setChatDocument] = useState(null);
+  // chat_document filename → material title, so citations read "Depth First Search"
+  const [sourceTitles, setSourceTitles] = useState({});
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -99,12 +107,35 @@ function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (currentPage !== 'chat') return;
+    fetchMaterialsCatalog()
+      .then((list) => setSourceTitles(Object.fromEntries(list.map((m) => [m.chat_document, m.title]))))
+      .catch(() => {}); // titles are cosmetic; answers still render without them
+  }, [currentPage]);
+
   // Persist mode selection
   useEffect(() => {
     try {
       localStorage.setItem('aiTutorMode', mode);
     } catch (_) {}
   }, [mode]);
+
+  useEffect(() => {
+    if (currentPage === 'grading') {
+      if (!isGradingRoute()) window.location.hash = '#/grading';
+    } else if (isGradingRoute()) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }, [currentPage]);
+
+  // Docs "Ask in Chat" pre-fills the composer when switching to Chat
+  useEffect(() => {
+    if (currentPage !== 'chat' || !chatPrefillRef.current) return;
+    setInputMessage(chatPrefillRef.current);
+    chatPrefillRef.current = null;
+    setShowSuggestions(false);
+  }, [currentPage]);
 
   // Scrollbar auto-hide effect
   useEffect(() => {
@@ -318,7 +349,8 @@ function App() {
         wsRef.current.send(JSON.stringify({
           message: messageText,
           user_id: 'demo-user',
-          mode: mode
+          mode: mode,
+          document: chatDocument?.name || null
         }));
       } else {
         // Fallback to HTTP when WebSocket is not connected
@@ -511,7 +543,7 @@ function App() {
         <div className="chat-container">
           <div className="messages-container">
           {messages.map((message) => (
-            <ChatBubble key={message.id} message={message} onRetry={handleRetry} />
+            <ChatBubble key={message.id} message={message} sourceTitles={sourceTitles} />
           ))}
           
           {statusMessage && (
@@ -524,10 +556,7 @@ function App() {
           {currentStreamingMessage && (
             <div className="message bot-message streaming-message">
               <div className="message-content">
-                <div className="message-text">
-                  {currentStreamingMessage}
-                  <span className="streaming-cursor">|</span>
-                </div>
+                <BotAnswer text={currentStreamingMessage} sourceTitles={sourceTitles} streaming />
               </div>
             </div>
           )}
@@ -543,7 +572,7 @@ function App() {
           <div ref={messagesEndRef} />
         </div>
 
-        {showSuggestions && (
+        {showSuggestions && !chatDocument && (
           <div className="demo-suggestions">
             <p>Suggested question to get started:</p>
             <div className="suggestion-buttons">
@@ -563,6 +592,21 @@ function App() {
         )}
 
           <form className="input-form" onSubmit={handleSendMessage}>
+            {chatDocument && (
+              <div className="chat-scope">
+                <span className="chat-scope-label">Answering from</span>
+                <span className="chat-scope-doc" title={chatDocument.title}>📄 {chatDocument.title}</span>
+                <button
+                  type="button"
+                  className="chat-scope-clear"
+                  onClick={() => setChatDocument(null)}
+                  aria-label="Ask about all course materials"
+                  title="Ask about all course materials"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
             <div className="input-container">
               <div className="mode-toggle" aria-label="Response mode">
                 <button
@@ -584,7 +628,7 @@ function App() {
                 type="text"
                 value={inputMessage}
                 onChange={(e) => setInputMessage(e.target.value)}
-                placeholder="Ask me anything about your course material..."
+                placeholder={chatDocument ? `Ask about ${chatDocument.title}…` : 'Ask me anything about your course material...'}
                 className="message-input"
                 disabled={isLoading}
               />
@@ -601,7 +645,15 @@ function App() {
           </>
         )}
         
-        {currentPage === 'docs' && <Docs />}
+        {currentPage === 'docs' && (
+          <Docs
+            onNavigateToChat={(msg, doc) => {
+              chatPrefillRef.current = msg;
+              setChatDocument(doc || null);
+              setCurrentPage('chat');
+            }}
+          />
+        )}
         
         {currentPage === 'settings' && (
           <div className="settings-container">

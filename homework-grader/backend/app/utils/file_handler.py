@@ -5,7 +5,7 @@ File handler utilities for saving and managing uploaded files.
 import os
 import shutil
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 from datetime import datetime
 from loguru import logger
 
@@ -27,6 +27,11 @@ class FileHandler:
         # Create directories if they don't exist
         self.materials_dir.mkdir(parents=True, exist_ok=True)
         self.submissions_dir.mkdir(parents=True, exist_ok=True)
+        # Homework questions PDFs (per assignment, stored after DB row exists)
+        self.assignment_questions_dir = (
+            Path(settings.materials_upload_dir_abs).parent / "assignment_questions"
+        )
+        self.assignment_questions_dir.mkdir(parents=True, exist_ok=True)
     
     def save_material(
         self,
@@ -117,7 +122,28 @@ class FileHandler:
         except Exception as e:
             logger.error(f"Error saving submission file: {e}")
             raise
-    
+
+    def save_assignment_questions_pdf(
+        self,
+        assignment_id: int,
+        section_id: int,
+        file_content: bytes,
+        filename: str,
+    ) -> Tuple[str, str, int]:
+        """Persist the homework questions PDF for an assignment."""
+        section_dir = self.assignment_questions_dir / f"section_{section_id}"
+        section_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        file_ext = Path(filename).suffix or ".pdf"
+        base_name = Path(filename).stem
+        unique_filename = f"a{assignment_id}_{base_name}_{timestamp}{file_ext}"
+        file_path = section_dir / unique_filename
+        with open(file_path, "wb") as f:
+            f.write(file_content)
+        size = len(file_content)
+        logger.info(f"Saved assignment questions PDF: {file_path} ({size} bytes)")
+        return str(file_path), unique_filename, size
+
     def delete_file(self, file_path: str) -> bool:
         """
         Delete a file.
@@ -151,6 +177,58 @@ class FileHandler:
         import mimetypes
         mime_type, _ = mimetypes.guess_type(filename)
         return mime_type or "application/octet-stream"
+
+    def resolve_submission_file_path(
+        self,
+        file_path_db: Optional[str],
+        assignment_id: Optional[int],
+        file_name: Optional[str],
+    ) -> Optional[str]:
+        """
+        Return the on-disk path for a submission PDF.
+
+        Handles paths saved as relative to the grader project root, ``~`` expansion,
+        and rows where ``file_path`` is missing or broken but ``file_name`` is correct.
+        """
+        candidates: list[str] = []
+
+        if file_path_db:
+            raw = file_path_db.strip()
+            candidates.append(raw)
+            candidates.append(os.path.expanduser(raw))
+            p = Path(raw)
+            if not p.is_absolute():
+                try:
+                    candidates.append(settings._abs(raw))
+                except Exception:
+                    pass
+                if p.parts and str(p.parts[0]).startswith("assignment_"):
+                    candidates.append(str(self.submissions_dir / p))
+
+        if assignment_id is not None and file_name:
+            candidates.append(
+                str(self.submissions_dir / f"assignment_{assignment_id}" / file_name)
+            )
+
+        seen: set[str] = set()
+        for c in candidates:
+            if not c or c in seen:
+                continue
+            seen.add(c)
+            try:
+                if os.path.isfile(c):
+                    return os.path.normpath(os.path.abspath(c))
+            except OSError:
+                continue
+
+        if assignment_id is not None and file_name:
+            adir = self.submissions_dir / f"assignment_{assignment_id}"
+            if adir.is_dir():
+                for f in adir.iterdir():
+                    if f.is_file() and f.name == file_name:
+                        return str(f.resolve())
+
+        return None
 
 
 # Singleton instance

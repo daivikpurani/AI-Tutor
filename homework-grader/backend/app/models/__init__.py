@@ -19,6 +19,7 @@ from app.models.submission import Submission
 from app.models.grade import Grade
 from app.models.feedback import Feedback
 from app.models.test_feedback import TestFeedback
+from app.models.user import User, UserRole, AuthSession
 
 
 __all__ = [
@@ -35,4 +36,7 @@ __all__ = [
     "Grade",
     "Feedback",
     "TestFeedback",
+    "User",
+    "UserRole",
+    "AuthSession",
 ]

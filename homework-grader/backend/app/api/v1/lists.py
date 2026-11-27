@@ -1,20 +1,27 @@
 """
-List endpoints for demo: sections, assignments, students.
+Legacy list endpoints (used by the standalone homework-grader frontend),
+scoped to the signed-in professor's sections.
 """
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from app.core.security import require_professor
 from app.db.session import get_db
-from app.models import Section, Assignment, Student
+from app.models import Section, Assignment, Student, Enrollment, User
 
 router = APIRouter()
 
 
 @router.get("/sections")
-async def list_sections(db: Session = Depends(get_db)):
-    """List all sections for dropdowns (e.g. material upload)."""
-    sections = db.query(Section).filter(Section.is_active == True).order_by(Section.id).all()
+def list_sections(user: User = Depends(require_professor), db: Session = Depends(get_db)):
+    """List the professor's sections for dropdowns."""
+    sections = (
+        db.query(Section)
+        .filter(Section.is_active == True, Section.faculty_id == user.faculty_id)
+        .order_by(Section.id)
+        .all()
+    )
     return {
         "sections": [
             {
@@ -32,11 +39,13 @@ async def list_sections(db: Session = Depends(get_db)):
 
 
 @router.get("/assignments")
-async def list_assignments(db: Session = Depends(get_db)):
-    """List all published assignments for dropdowns (e.g. submission upload)."""
+def list_assignments(user: User = Depends(require_professor), db: Session = Depends(get_db)):
+    """List published assignments in the professor's sections."""
     assignments = (
         db.query(Assignment)
+        .join(Section, Assignment.section_id == Section.id)
         .filter(Assignment.is_active == True, Assignment.is_published == True)
+        .filter(Section.faculty_id == user.faculty_id)
         .order_by(Assignment.id)
         .all()
     )
@@ -56,9 +65,17 @@ async def list_assignments(db: Session = Depends(get_db)):
 
 
 @router.get("/students")
-async def list_students(db: Session = Depends(get_db)):
-    """List all active students for dropdowns (e.g. submission upload)."""
-    students = db.query(Student).filter(Student.is_active == True).order_by(Student.id).all()
+def list_students(user: User = Depends(require_professor), db: Session = Depends(get_db)):
+    """List active students enrolled in the professor's sections."""
+    students = (
+        db.query(Student)
+        .join(Enrollment, Enrollment.student_id == Student.id)
+        .join(Section, Enrollment.section_id == Section.id)
+        .filter(Student.is_active == True, Section.faculty_id == user.faculty_id)
+        .distinct()
+        .order_by(Student.id)
+        .all()
+    )
     return {
         "students": [
             {

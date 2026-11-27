@@ -2,34 +2,43 @@
 Assignments API endpoints.
 """
 
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File
-from sqlalchemy.orm import Session
+import os
 from datetime import datetime, timedelta
-from pydantic import BaseModel
 from typing import Optional
 
-from app.db.session import get_db
-from app.models import Assignment, Section, Enrollment
-from app.services.document_processor.pdf_extractor import pdf_extractor
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
 
+from app.api.v1.serializers import assignment_detail_out, assignment_out, latest_by_student, needs_review
+from app.core.access import owned_section, visible_assignment
+from app.core.security import get_current_user, require_professor
+from app.db.session import get_db
+from app.models import Assignment, User, UserRole
+from app.services.document_processor.pdf_extractor import pdf_extractor
+from app.utils.file_handler import file_handler
 
 router = APIRouter()
 
+DEFAULT_DUE_IN = timedelta(days=14)
 
-class AssignmentCreate(BaseModel):
-    section_id: int
-    title: str
-    description: Optional[str] = None
-    questions_content: Optional[str] = None
-    grading_instructions: Optional[str] = None
-    max_score: float = 100.0
+
+def _parse_due_date(value: Optional[str]) -> datetime:
+    if not value:
+        return datetime.utcnow() + DEFAULT_DUE_IN
+    try:
+        due = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Due date must be an ISO date/time")
+    return due.replace(tzinfo=None)
 
 
 @router.post("/extract-questions-pdf")
-async def extract_questions_from_pdf(file: UploadFile = File(...)):
-    """
-    Extract text from a homework questions PDF. Returns extracted text for use in questions_content.
-    """
+async def extract_questions_from_pdf(
+    file: UploadFile = File(...),
+    _: User = Depends(require_professor),
+):
+    """Extract text from a homework questions PDF for the editable questions field."""
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
     try:
@@ -40,128 +49,129 @@ async def extract_questions_from_pdf(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail=f"Failed to extract PDF text: {str(e)}")
 
 
-@router.post("/")
-async def create_assignment(
-    body: AssignmentCreate,
-    db: Session = Depends(get_db)
+@router.post("/create-multipart")
+async def create_assignment_multipart(
+    section_id: int = Form(...),
+    title: str = Form(...),
+    description: Optional[str] = Form(None),
+    questions_content: Optional[str] = Form(None),
+    grading_instructions: Optional[str] = Form(None),
+    max_score: float = Form(100.0),
+    due_date: Optional[str] = Form(None),
+    late_submission_allowed: bool = Form(False),
+    questions_pdf: Optional[UploadFile] = File(None),
+    user: User = Depends(require_professor),
+    db: Session = Depends(get_db),
 ):
-    """Create assignment. Visible to enrolled students immediately."""
-    section = db.query(Section).filter(Section.id == body.section_id).first()
-    if not section:
-        raise HTTPException(status_code=404, detail="Section not found")
+    """
+    Create an assignment with an optional questions PDF.
+    The PDF is shown to students; the (editable) extracted text is what the AI grades against.
+    """
+    owned_section(db, user, section_id)
+    if max_score <= 0:
+        raise HTTPException(status_code=400, detail="Max score must be greater than zero")
 
-    now = datetime.utcnow()
+    q_text = (questions_content or "").strip() or None
+    pdf_bytes: Optional[bytes] = None
+    pdf_filename: Optional[str] = None
+
+    if questions_pdf and questions_pdf.filename:
+        if not questions_pdf.filename.lower().endswith(".pdf"):
+            raise HTTPException(status_code=400, detail="Questions file must be a PDF")
+        pdf_bytes = await questions_pdf.read()
+        pdf_filename = questions_pdf.filename
+        if not q_text:
+            try:
+                q_text = pdf_extractor.extract_text_from_bytes(pdf_bytes)["full_text"] or None
+            except Exception as e:
+                raise HTTPException(status_code=400, detail=f"Could not extract text from PDF: {str(e)}")
+
     assignment = Assignment(
-        section_id=body.section_id,
-        title=body.title,
-        description=body.description,
-        questions_content=body.questions_content,
-        grading_instructions=body.grading_instructions,
-        max_score=body.max_score,
-        release_at=now,
-        due_date=now + timedelta(days=14),
-        late_submission_allowed=False,
+        section_id=section_id,
+        title=title.strip(),
+        description=(description or "").strip() or None,
+        questions_content=q_text,
+        grading_instructions=(grading_instructions or "").strip() or None,
+        max_score=max_score,
+        release_at=datetime.utcnow(),
+        due_date=_parse_due_date(due_date),
+        late_submission_allowed=late_submission_allowed,
         late_penalty_percent=0.0,
         is_published=True,
         is_active=True,
     )
     db.add(assignment)
+    db.flush()
+
+    if pdf_bytes and pdf_filename:
+        path, fname, _ = file_handler.save_assignment_questions_pdf(
+            assignment.id, section_id, pdf_bytes, pdf_filename
+        )
+        assignment.attachment_file_path = path
+        assignment.attachment_file_name = fname
+
     db.commit()
     db.refresh(assignment)
-    return {
-        "success": True,
-        "assignment": {
-            "id": assignment.id,
-            "title": assignment.title,
-            "section_id": assignment.section_id,
-            "release_at": assignment.release_at.isoformat(),
-            "due_date": assignment.due_date.isoformat(),
-        },
-    }
+    return {"success": True, "assignment": assignment_out(assignment, for_professor=True)}
 
 
 @router.get("/section/{section_id}")
-async def list_assignments_for_section(section_id: int, db: Session = Depends(get_db)):
-    """List assignments for a section (PV)."""
-    section = db.query(Section).filter(Section.id == section_id).first()
-    if not section:
-        raise HTTPException(status_code=404, detail="Section not found")
-    
-    assignments = db.query(Assignment).filter(
-        Assignment.section_id == section_id,
-        Assignment.is_active == True
-    ).order_by(Assignment.release_at.desc()).all()
-    
-    return {
-        "assignments": [
-            {
-                "id": a.id,
-                "title": a.title,
-                "description": a.description,
-                "questions_content": a.questions_content,
-                "release_at": a.release_at.isoformat() if a.release_at else None,
-                "due_date": a.due_date.isoformat() if a.due_date else None,
-                "max_score": a.max_score,
-                "submission_count": len(a.submissions),
-            }
-            for a in assignments
-        ]
-    }
+def list_assignments_for_section(
+    section_id: int,
+    user: User = Depends(require_professor),
+    db: Session = Depends(get_db),
+):
+    """Assignments in one of the professor's sections, with grading progress."""
+    section = owned_section(db, user, section_id)
+    enrolled = sum(1 for e in section.enrollments if e.status == "active")
+    assignments = (
+        db.query(Assignment)
+        .filter(Assignment.section_id == section_id, Assignment.is_active == True)  # noqa: E712
+        .order_by(Assignment.due_date.desc())
+        .all()
+    )
+
+    out = []
+    for a in assignments:
+        latest = list(latest_by_student(a.submissions).values())
+        released = [s for s in latest if not needs_review(s)]
+        out.append({
+            **assignment_out(a, for_professor=True),
+            "enrolled_count": enrolled,
+            "submitted_count": len(latest),
+            "to_review_count": len(latest) - len(released),
+            "released_count": len(released),
+            "average_percentage": (
+                round(sum(s.grade.percentage for s in released) / len(released), 1) if released else None
+            ),
+        })
+    return {"assignments": out}
 
 
-@router.get("/student/{student_id}")
-async def list_released_assignments_for_student(student_id: int, db: Session = Depends(get_db)):
-    """List assignments visible to a student: enrolled sections (SV)."""
-    enrollments = db.query(Enrollment).filter(
-        Enrollment.student_id == student_id,
-        Enrollment.status == "active"
-    ).all()
-    section_ids = [e.section_id for e in enrollments]
-    if not section_ids:
-        return {"assignments": []}
-
-    assignments = db.query(Assignment).filter(
-        Assignment.section_id.in_(section_ids),
-        Assignment.is_active == True,
-        Assignment.is_published == True,
-    ).order_by(Assignment.id.desc()).all()
-    
-    return {
-        "assignments": [
-            {
-                "id": a.id,
-                "title": a.title,
-                "description": a.description,
-                "questions_content": a.questions_content,
-                "section_id": a.section_id,
-                "section_code": a.section.section_code if a.section else None,
-                "release_at": a.release_at.isoformat() if a.release_at else None,
-                "due_date": a.due_date.isoformat() if a.due_date else None,
-                "max_score": a.max_score,
-                "late_submission_allowed": a.late_submission_allowed,
-            }
-            for a in assignments
-        ]
-    }
+@router.get("/{assignment_id}/questions-pdf")
+def get_assignment_questions_pdf(
+    assignment_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Serve the homework questions PDF inline."""
+    assignment = visible_assignment(db, user, assignment_id)
+    path = assignment.attachment_file_path
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="This assignment has no uploaded questions PDF")
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=assignment.attachment_file_name or "homework-questions.pdf",
+        content_disposition_type="inline",
+    )
 
 
 @router.get("/{assignment_id}")
-async def get_assignment(assignment_id: int, db: Session = Depends(get_db)):
-    """Get assignment detail."""
-    assignment = db.query(Assignment).filter(Assignment.id == assignment_id).first()
-    if not assignment:
-        raise HTTPException(status_code=404, detail="Assignment not found")
-    
-    return {
-        "id": assignment.id,
-        "title": assignment.title,
-        "description": assignment.description,
-        "questions_content": assignment.questions_content,
-        "section_id": assignment.section_id,
-        "section_code": assignment.section.section_code if assignment.section else None,
-        "release_at": assignment.release_at.isoformat() if assignment.release_at else None,
-        "due_date": assignment.due_date.isoformat() if assignment.due_date else None,
-        "max_score": assignment.max_score,
-        "grading_instructions": assignment.grading_instructions,
-        "late_submission_allowed": assignment.late_submission_allowed,
-    }
+def get_assignment(
+    assignment_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    assignment = visible_assignment(db, user, assignment_id)
+    return assignment_detail_out(assignment, for_professor=user.role == UserRole.PROFESSOR)

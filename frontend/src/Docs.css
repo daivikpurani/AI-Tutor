@@ -1,6 +1,8 @@
 /* Course Materials Docs Page - Matching Main Page Theme */
 .docs-container {
-  min-height: 100vh;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
   background-color: var(--bg-main);
   color: var(--text-primary);
   display: flex;
@@ -615,4 +617,216 @@
     padding: var(--space-xs) var(--space-sm);
     font-size: 0.8rem;
   }
+}
+
+/* ── Grading-linked catalog (browse uploaded PDFs) ─────────────────────────── */
+.docs-main--catalog {
+  flex: 1;
+  min-height: 0;
+}
+
+.docs-loading {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-md);
+  color: var(--text-secondary);
+}
+
+.docs-catalog-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.docs-controls--row {
+  padding: 0 var(--space-xl) var(--space-md);
+  flex-shrink: 0;
+}
+
+.docs-split {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) 1fr;
+  gap: 0;
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid var(--border-divider);
+}
+
+@media (max-width: 900px) {
+  .docs-split {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(200px, 40vh) 1fr;
+  }
+}
+
+.docs-list-panel {
+  border-right: 1px solid var(--border-divider);
+  overflow-y: auto;
+  background: var(--bg-surface);
+  min-height: 0;
+}
+
+.docs-material-list {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-sm);
+}
+
+.docs-material-row {
+  width: 100%;
+  text-align: left;
+  padding: var(--space-md);
+  margin-bottom: var(--space-xs);
+  border: 1px solid var(--border-divider);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.docs-material-row:hover {
+  border-color: var(--primary-accent);
+}
+
+.docs-material-row.selected {
+  border-color: var(--primary-accent);
+  background: rgba(32, 217, 210, 0.08);
+}
+
+.docs-material-title {
+  display: block;
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 4px;
+}
+
+.docs-material-meta {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.docs-preview-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-main);
+}
+
+.docs-preview-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-md) var(--space-xl);
+  border-bottom: 1px solid var(--border-divider);
+  flex-shrink: 0;
+}
+
+.docs-preview-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.docs-preview-actions {
+  display: flex;
+  gap: var(--space-sm);
+  flex-shrink: 0;
+}
+
+.docs-toolbar-btn {
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.docs-toolbar-btn:hover {
+  border-color: var(--primary-accent);
+  color: var(--primary-accent);
+}
+
+.docs-toolbar-btn.primary {
+  background: var(--primary-accent);
+  border-color: var(--primary-accent);
+  color: #000;
+  font-weight: 600;
+}
+
+.docs-toolbar-btn.primary:hover {
+  background: var(--primary-accent-hover);
+}
+
+.docs-pdf-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 480px;
+  border: none;
+  background: #111;
+  display: block;
+}
+
+iframe.docs-pdf-frame--fallback {
+  width: 100%;
+  min-height: 480px;
+  border: none;
+  background: #111;
+}
+
+.docs-filter-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: var(--space-sm) var(--space-md);
+  margin-bottom: var(--space-xs);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.docs-filter-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.docs-filter-btn.active {
+  background: var(--bg-active);
+  color: var(--primary-accent);
+  border-color: var(--border-subtle);
+}
+
+.docs-action-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: var(--space-sm) var(--space-md);
+  margin-bottom: var(--space-xs);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.docs-action-btn:hover {
+  background: var(--bg-hover);
+  color: var(--primary-accent);
 }

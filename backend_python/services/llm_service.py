@@ -103,7 +103,7 @@ class OpenAIProvider(BaseLLMProvider):
                 logger.warning("OPENAI_API_KEY not found")
                 return False
             
-            self.client = AsyncOpenAI(api_key=api_key)
+            self.client = AsyncOpenAI(api_key=api_key, base_url=settings.openai_base_url or None)
             # Align default model with configuration
             if getattr(settings, 'openai_model', None):
                 self.default_model = settings.openai_model
@@ -122,6 +122,15 @@ class OpenAIProvider(BaseLLMProvider):
             logger.error(f"Failed to initialize OpenAI provider: {e}")
             return False
     
+    def _token_args(self, max_tokens: int) -> Dict[str, Any]:
+        """Reasoning models spend hidden tokens thinking before they answer, and
+        those count against max_tokens — so give them headroom or answers come back empty."""
+        from utils.config import settings
+        effort = settings.openai_reasoning_effort
+        if not effort:
+            return {"max_tokens": max_tokens}
+        return {"max_tokens": max_tokens + 3000, "reasoning_effort": effort}
+
     async def generate_response(
         self, 
         messages: List[Dict[str, str]], 
@@ -140,8 +149,8 @@ class OpenAIProvider(BaseLLMProvider):
             response = await self.client.chat.completions.create(
                 model=model,
                 messages=messages,
-                max_tokens=max_tokens,
                 temperature=temperature,
+                **self._token_args(max_tokens),
                 **kwargs
             )
             
@@ -182,9 +191,9 @@ class OpenAIProvider(BaseLLMProvider):
             stream = await self.client.chat.completions.create(
                 model=model,
                 messages=messages,
-                max_tokens=max_tokens,
                 temperature=temperature,
                 stream=True,
+                **self._token_args(max_tokens),
                 **kwargs
             )
             
@@ -192,7 +201,7 @@ class OpenAIProvider(BaseLLMProvider):
             async for chunk in stream:
                 if chunk.choices[0].delta.content is not None:
                     content = chunk.choices[0].delta.content
-                    if content and content.strip():  # Only yield non-empty content
+                    if content:  # Keep whitespace-only chunks: they carry the Markdown line breaks
                         chunk_count += 1
                         logger.debug(f"OpenAI chunk {chunk_count}: {content[:50]}...")
                         yield content
@@ -443,7 +452,7 @@ class OllamaProvider(BaseLLMProvider):
             for chunk in stream:
                 if 'message' in chunk and 'content' in chunk['message']:
                     content = chunk['message']['content']
-                    if content and content.strip():  # Only yield non-empty content
+                    if content:  # Keep whitespace-only chunks: they carry the Markdown line breaks
                         chunk_count += 1
                         logger.debug(f"Ollama chunk {chunk_count}: {content[:50]}...")
                         yield content
@@ -472,7 +481,7 @@ class OllamaProvider(BaseLLMProvider):
                         for chunk in stream:
                             if 'message' in chunk and 'content' in chunk['message']:
                                 content = chunk['message']['content']
-                                if content and content.strip():
+                                if content:
                                     yield content
                         return
                     except Exception as retry_error:
@@ -921,8 +930,11 @@ class HybridLLMService:
         except Exception as e:
             logger.error(f"Error with provider {provider.provider.value}: {e}")
             
-            # Try fallback providers in order: OpenAI -> Mock (skip the failed one)
-            fallback_order = [LLMProvider.OPENAI, LLMProvider.MOCK]
+            # Try fallback providers in order: OpenAI -> Mock (skip the failed one).
+            # A canned mock answer is only acceptable when no real model is configured;
+            # if a real one failed (quota, outage), say so instead of faking an answer.
+            real_failed = provider.provider != LLMProvider.MOCK
+            fallback_order = [LLMProvider.OPENAI] if real_failed else [LLMProvider.OPENAI, LLMProvider.MOCK]
             for provider_type in fallback_order:
                 fallback_provider = self.providers.get(provider_type)
                 if fallback_provider and fallback_provider.is_available and fallback_provider != provider:
@@ -942,7 +954,7 @@ class HybridLLMService:
                         continue
             
             # All providers failed, but Mock should always work - try it one more time
-            mock_provider = self.providers.get(LLMProvider.MOCK)
+            mock_provider = None if real_failed else self.providers.get(LLMProvider.MOCK)
             if mock_provider:
                 try:
                     logger.warning("All primary providers failed, using mock provider as last resort")
@@ -959,7 +971,7 @@ class HybridLLMService:
                     pass
             
             # Absolute last resort: yield a helpful error message
-            error_msg = f"I apologize, but I'm having trouble connecting to the AI service right now. Please try again in a moment."
+            error_msg = "The AI service is busy right now, so I couldn't generate an answer. Please try again in a moment."
             yield error_msg
     
     def get_available_providers(self) -> List[str]:

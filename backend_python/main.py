@@ -976,7 +976,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 user_id=message_data.get("user_id", "websocket_user"),
                 websocket=websocket,
                 manager=manager,
-                mode=message_data.get("mode", "exploration")
+                mode=message_data.get("mode", "exploration"),
+                document=message_data.get("document")
             )
             
     except WebSocketDisconnect:
